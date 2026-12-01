@@ -207,6 +207,17 @@
             if (e.type === 'number') n++;
             if (e.visible_if) n++;
         }
+        // each script list: 1 property + `size` more when it carries colors
+        for (const l of Object.values(data.lists || {})) {
+            if (!l || typeof l !== 'object') continue;
+            n++;
+            if (l.color === true && Number.isInteger(l.size) && l.size > 0) n += l.size;
+            const v = l.variants;
+            if (v && Number.isInteger(v.count) && v.count >= 2 && Number.isInteger(l.size) && l.size > 0) {
+                const bits = Math.ceil(Math.log2(v.count)), per = Math.floor(24 / bits);
+                n += Math.ceil(l.size / per);
+            }
+        }
         if (core.isMulti(data)) n++; // <ns>:lang, added by the filter when the UI has 2+ languages
         return n;
     };
@@ -264,6 +275,25 @@
             else used.set(key, where);
         };
         const queryNames = Object.keys(data.queries || {});
+        const listObj = (data.lists && typeof data.lists === 'object' && !Array.isArray(data.lists)) ? data.lists : {};
+        if (data.lists !== undefined && listObj !== data.lists) E('lists debe ser un objeto.');
+        for (const [k, l] of Object.entries(listObj)) {
+            if (!ID_RE.test(k)) E('Lista "' + k + '": nombre invalido (usa [a-z0-9_]+).');
+            if (!l || typeof l !== 'object' || Array.isArray(l)) { E('Lista ' + k + ': debe ser un objeto.'); continue; }
+            if (typeof l.fn !== 'string' || !l.fn.trim()) E('Lista ' + k + ': falta fn.');
+            if (!Number.isInteger(l.size) || l.size < 1 || l.size > 24) E('Lista ' + k + ': size debe ser un entero 1-24.');
+            if (l.color !== undefined && typeof l.color !== 'boolean') E('Lista ' + k + ': color debe ser true o false.');
+            if (l.variants !== undefined) {
+                const v = l.variants;
+                if (!v || typeof v !== 'object' || Array.isArray(v)) E('Lista ' + k + ': variants debe ser un objeto.');
+                else {
+                    if (!Number.isInteger(v.count) || v.count < 2 || v.count > 256) E('Lista ' + k + ': variants.count debe ser un entero 2-256.');
+                    if (!Array.isArray(v.step) || v.step.length !== 2 || v.step.some((n) => typeof n !== 'number' || !isFinite(n))) E('Lista ' + k + ': variants.step debe ser [dx, dy] con numeros.');
+                    else if (v.step[0] === 0 && v.step[1] === 0) E('Lista ' + k + ': variants.step no puede ser [0, 0].');
+                }
+            }
+            if (l.tint_strength !== undefined && (typeof l.tint_strength !== 'number' || !(l.tint_strength >= 0 && l.tint_strength <= 1))) E('Lista ' + k + ': tint_strength debe ser un numero 0-1.');
+        }
         for (const s of screens) {
             curScreen = s.id;
             if (!ID_RE.test(s.id || '')) E('Pantalla con id invalido "' + s.id + '".');
@@ -286,6 +316,17 @@
                     if (!queryNames.includes(e.visible_if.query)) E(w + ': visible_if usa query "' + e.visible_if.query + '" inexistente.');
                     if (!OPS.includes(e.visible_if.op)) E(w + ': visible_if op invalido.');
                     if (typeof e.visible_if.value !== 'number') E(w + ': visible_if value debe ser numero.');
+                }
+                if (e.slot !== undefined) {
+                    const sl = e.slot;
+                    if (!sl || typeof sl !== 'object' || Array.isArray(sl)) E(w + ': slot debe ser un objeto.');
+                    else {
+                        const ls = listObj[sl.list];
+                        if (!Object.prototype.hasOwnProperty.call(listObj, sl.list) || !ls || typeof ls !== 'object') E(w + ': slot usa lista "' + sl.list + '" inexistente.');
+                        if (!Number.isInteger(sl.index) || sl.index < 0 || (ls && Number.isInteger(ls.size) && sl.index >= ls.size)) E(w + ': slot index debe ser un entero entre 0 y ' + ((ls && Number.isInteger(ls.size) ? ls.size : 1) - 1) + '.');
+                        if (sl.tint !== undefined && typeof sl.tint !== 'boolean') E(w + ': slot tint debe ser true o false.');
+                        if (sl.variant !== undefined && typeof sl.variant !== 'boolean') E(w + ': slot variant debe ser true o false.');
+                    }
                 }
                 if (e.type === 'number') {
                     if (!queryNames.includes(e.query)) E(w + ': number con query "' + e.query + '" inexistente.');
@@ -316,6 +357,17 @@
         if (!(d.fov > 0 && d.fov < 180)) E('display.fov fuera de rango.');
         if (!(d.distance > 0)) E('display.distance debe ser > 0.');
         if (!['player', 'trigger'].includes(d.anchor)) E('display.anchor debe ser player o trigger.');
+        if (d.cursor && typeof d.cursor === 'object') {
+            const c = d.cursor;
+            if (c.inputs !== undefined) {
+                if (!Array.isArray(c.inputs) || c.inputs.some((i) => !['mouse', 'touch', 'gamepad'].includes(i))) E('display.cursor.inputs debe ser una lista con mouse, touch y/o gamepad.');
+            }
+            if (c.area !== undefined) {
+                const a = c.area;
+                if (!Array.isArray(a) || a.length !== 4 || a.some((n) => typeof n !== 'number' || !isFinite(n))) E('display.cursor.area debe ser [x0, y0, x1, y1] con numeros.');
+                else if (!(a[0] < a[2] && a[1] < a[3])) E('display.cursor.area: x0 < x1 e y0 < y1.');
+            }
+        }
         const open = data.open || [];
         if (!open.length) W('Sin metodos de apertura (open).');
         const cmdNames = new Set();
@@ -3183,6 +3235,13 @@
         <div v-if="el.visible_if"><div class="bbui-row"><label>Valor</label><select @change="el.visible_if.query = $event.target.value; touch()"><option v-for="q in queryNames" :value="q" :selected="q === el.visible_if.query">{{q}}</option></select></div>
         <div class="bbui-row"><label>Condición</label><select @change="el.visible_if.op = $event.target.value; touch()"><option v-for="o in ops" :value="o" :selected="o === el.visible_if.op">{{o}}</option></select></div>
         <div class="bbui-row"><label>Número</label><input type="number" :value="el.visible_if.value" @change="el.visible_if.value = Number($event.target.value) || 0; touch()"></div></div>
+        <label class="bbui-chk"><input type="checkbox" :checked="!!el.slot" :disabled="!listNames.length && !el.slot" @change="toggleSlot($event.target.checked)"> Hueco de una lista <small class="bbui-hint">slot</small></label>
+        <div v-if="!listNames.length && !el.slot" class="bbui-dim">Crea una lista en Ajustes de la UI (Listas) para usar esto.</div>
+        <div v-if="el.slot"><div class="bbui-row"><label>Lista <small class="bbui-hint">list</small></label><select @change="setSlotList($event.target.value)"><option v-for="l in listNames" :value="l" :selected="l === el.slot.list">{{l}}</option></select></div>
+        <div class="bbui-row"><label>Posición <small class="bbui-hint">index</small></label><input type="number" min="0" :max="slotMax" step="1" :value="el.slot.index" @change="setSlotIndex($event.target.value)"></div>
+        <label class="bbui-chk"><input type="checkbox" :checked="el.slot.tint !== false" :disabled="!slotColor" @change="setSlotTint($event.target.checked)"> Teñir con el color <small class="bbui-hint">tint</small></label>
+        <label class="bbui-chk"><input type="checkbox" :checked="el.slot.variant !== false" :disabled="!slotVariants" @change="setSlotVariant($event.target.checked)"> Usar variante <small class="bbui-hint">variant</small></label>
+        <div class="bbui-dim">Se ve solo si el script tiene un elemento en esa posición.{{slotColor ? '' : ' La lista no tiene color: no hay nada que teñir.'}}</div></div>
         <div class="bbui-sec">Rol</div>
         <button @click="convert('none')">Quitar de la ventana</button></details>
         </div></div>`;
@@ -3217,9 +3276,26 @@
         <div class="bbui-row" v-if="d.queries[k].source === 'script'"><label>Función <small class="bbui-hint">fn</small></label><input type="text" v-model="d.queries[k].fn" @change="touch()"></div>
         <div class="bbui-row"><label>Por defecto <small class="bbui-hint">default</small></label><input type="number" :value="d.queries[k].default" @change="setDefault(k, $event.target.value)"></div></div>
         <button @click="addQuery">+ Valor</button></div>
+        <div class="bbui-box"><b>Listas</b> <small class="bbui-hint">lists</small>
+        <div class="bbui-dim">Listas que rellena el script (una función registrada con registerUiList). Cada hueco de una lista se ve solo si el script tiene algo en esa posición.</div>
+        <div v-for="k in listNames" class="bbui-box"><b>{{k}}</b> <button title="Renombrar" @click="renameList(k)">Renombrar</button> <button class="bbui-x" title="Quitar" @click="delList(k)">x</button>
+        <div class="bbui-row"><label>Función <small class="bbui-hint">fn</small></label><input type="text" v-model="d.lists[k].fn" @change="touch()"></div>
+        <div class="bbui-row"><label>Tamaño <small class="bbui-hint">size</small></label><input type="number" min="1" max="24" step="1" :value="d.lists[k].size" @change="setListSize(k, $event.target.value)"></div>
+        <label class="bbui-chk"><input type="checkbox" :checked="d.lists[k].color === true" @change="setListColor(k, $event.target.checked)"> Cada elemento tiene un color <small class="bbui-hint">color</small></label>
+        <div class="bbui-row" v-if="d.lists[k].color === true"><label>Fuerza del tinte <small class="bbui-hint">tint_strength</small></label><input type="number" min="0" max="1" step="0.1" :value="d.lists[k].tint_strength === undefined ? '' : d.lists[k].tint_strength" placeholder="(por defecto)" @change="setListTint(k, $event.target.value)"></div>
+        <label class="bbui-chk"><input type="checkbox" :checked="!!d.lists[k].variants" @change="setListVariants(k, $event.target.checked)"> Variantes (tira en la textura) <small class="bbui-hint">variants</small></label>
+        <div v-if="d.lists[k].variants"><div class="bbui-row"><label>Cantidad <small class="bbui-hint">count</small></label><input type="number" min="2" max="256" step="1" :value="d.lists[k].variants.count" @change="setVarCount(k, $event.target.value)"></div>
+        <div class="bbui-row"><label>Paso (px) <small class="bbui-hint">step</small></label><input type="number" step="1" :value="d.lists[k].variants.step[0]" @change="setVarStep(k, 0, $event.target.value)"><input type="number" step="1" :value="d.lists[k].variants.step[1]" @change="setVarStep(k, 1, $event.target.value)"></div>
+        <div class="bbui-dim">Mapea el hueco en la textura a la variante 0; cada variante siguiente es el siguiente recuadro a +paso píxeles (dx, dy). Ojo: no puede ser 0, 0.</div></div>
+        <div class="bbui-dim">Usa {{1 + (d.lists[k].color === true ? d.lists[k].size : 0)}} propiedad(es) de entidad.</div></div>
+        <button @click="addList">+ Lista</button></div>
         <div class="bbui-box"><b>Cursor</b>
         <div class="bbui-row"><label class="bbui-chk"><input type="checkbox" :checked="cursorOn" @change="setCursorOn($event.target.checked)"> Cursor de ratón</label></div>
         <div class="bbui-row"><label>Sensibilidad</label><input type="number" min="0.1" max="5" step="0.1" :disabled="!cursorOn" :value="cursorSens" @change="setCursorSens($event.target.value)"></div>
+        <div class="bbui-row"><label>Controla con <small class="bbui-hint">inputs</small></label><label class="bbui-chk"><input type="checkbox" :disabled="!cursorOn" :checked="cursorInputs.includes('mouse')" @change="setCursorInput('mouse', $event.target.checked)"> Ratón</label> <label class="bbui-chk"><input type="checkbox" :disabled="!cursorOn" :checked="cursorInputs.includes('touch')" @change="setCursorInput('touch', $event.target.checked)"> Táctil</label> <label class="bbui-chk"><input type="checkbox" :disabled="!cursorOn" :checked="cursorInputs.includes('gamepad')" @change="setCursorInput('gamepad', $event.target.checked)"> Mando</label></div>
+        <label class="bbui-chk"><input type="checkbox" :disabled="!cursorOn" :checked="!!cursorArea" @change="setCursorAreaOn($event.target.checked)"> Zona propia del cursor <small class="bbui-hint">area</small></label>
+        <div v-if="cursorOn && cursorArea" class="bbui-row"><label>x0 y0 x1 y1</label><input v-for="(n, i) in cursorArea" type="number" step="1" :value="n" @change="setCursorArea(i, $event.target.value)"></div>
+        <div v-if="cursorOn && cursorArea" class="bbui-dim">Pixeles del modelo. Permite que el cursor salga de los límites de la UI, por ejemplo para pasar por encima de un lienzo (canvas) que está fuera de ella.</div>
         <div class="bbui-row"><label>Imagen del cursor</label><select :disabled="!cursorOn" @change="setCursorTex($event.target.value)"><option value="" :selected="!cursorTex">(flecha por defecto)</option>
         <option v-for="t in st.textures" :value="t" :selected="t === cursorTex">{{t}}</option></select></div>
         <div class="bbui-dim">Se exporta como cursor.png; la punta es el pixel de arriba a la izquierda.</div></div>
@@ -3654,6 +3730,11 @@
                     kindLabel() { return KIND_LABEL[this.kind] || this.kind; },
                     el() { return this.info && this.info.element; },
                     queryNames() { return this.st.data ? Object.keys(this.st.data.queries) : []; },
+                    listNames() { return this.st.data ? Object.keys(this.st.data.lists || {}) : []; },
+                    slotList() { const s = this.el && this.el.slot; return (s && this.st.data && (this.st.data.lists || {})[s.list]) || null; },
+                    slotMax() { const l = this.slotList; return l && Number.isInteger(l.size) && l.size > 0 ? l.size - 1 : 0; },
+                    slotVariants() { return !!this.slotList && !!this.slotList.variants; },
+                    slotColor() { return !!this.slotList && this.slotList.color === true; },
                     others() { return this.screen ? this.buttons.filter((b) => b !== this.st.sel) : []; },
                     groupsOther() { return this.st.groups.filter((g) => g !== this.st.sel); },
                     fontNames() { return this.st.data && this.st.data.fonts ? Object.keys(this.st.data.fonts) : []; },
@@ -3724,6 +3805,24 @@
                         else core.del(this.el, 'visible_if');
                         touch();
                     },
+                    toggleSlot(on) {
+                        if (on && this.listNames.length) core.set(this.el, 'slot', { list: this.listNames[0], index: 0 });
+                        else core.del(this.el, 'slot');
+                        touch();
+                    },
+                    setSlotList(v) {
+                        core.set(this.el.slot, 'list', v);
+                        const l = (this.st.data.lists || {})[v];
+                        if (l && Number.isInteger(l.size) && this.el.slot.index >= l.size) core.set(this.el.slot, 'index', l.size - 1);
+                        touch();
+                    },
+                    setSlotIndex(v) {
+                        const max = this.slotMax;
+                        core.set(this.el.slot, 'index', Math.max(0, Math.min(max, Math.floor(Number(v)) || 0)));
+                        touch();
+                    },
+                    setSlotVariant(on) { if (on) core.del(this.el.slot, 'variant'); else core.set(this.el.slot, 'variant', false); touch(); },
+                    setSlotTint(on) { if (on) core.del(this.el.slot, 'tint'); else core.set(this.el.slot, 'tint', false); touch(); },
                 },
                 template: '<div class="bbui-root">' + TPL_ELEMENT + '</div>', // fixed root: Blockbench 5 panels need an element even with no data
             },
@@ -3746,16 +3845,105 @@
                     cursorOn() { return !!this.d && this.d.display.cursor !== false; },
                     cursorSens() { const c = this.d && this.d.display.cursor; return c && c.sensitivity > 0 ? c.sensitivity : 1; },
                     cursorTex() { return (this.d && this.d.editor && this.d.editor.cursorTexture) || ''; },
+                    listNames() { return this.st.data ? Object.keys(this.st.data.lists || {}) : []; },
+                    cursorInputs() { const c = this.d && this.d.display.cursor; return c && Array.isArray(c.inputs) ? c.inputs : ['mouse']; },
+                    cursorArea() { const c = this.d && this.d.display.cursor; return c && Array.isArray(c.area) && c.area.length === 4 ? c.area : null; },
                 },
                 methods: {
                     touch,
+                    // display.cursor is false, or an object { sensitivity?, inputs?, area? } (absent = defaults). Edits keep the other keys.
+                    cursorObj() { const c = this.d.display.cursor; return c && typeof c === 'object' ? c : {}; },
+                    saveCursor(o) {
+                        const keep = {};
+                        if (o.sensitivity > 0 && o.sensitivity !== 1) keep.sensitivity = o.sensitivity;
+                        if (Array.isArray(o.inputs) && !(o.inputs.length === 1 && o.inputs[0] === 'mouse')) keep.inputs = o.inputs;
+                        if (o.area) keep.area = o.area;
+                        for (const k of Object.keys(o)) if (!['sensitivity', 'inputs', 'area'].includes(k)) keep[k] = o[k];
+                        if (Object.keys(keep).length) core.set(this.d.display, 'cursor', keep); else core.del(this.d.display, 'cursor');
+                        touch();
+                    },
                     setCursorOn(on) {
-                        if (on) core.del(this.d.display, 'cursor'); else core.set(this.d.display, 'cursor', false);
+                        if (on) { if (this.d.display.cursor === false) core.del(this.d.display, 'cursor'); } else core.set(this.d.display, 'cursor', false);
                         touch();
                     },
                     setCursorSens(v) {
                         const n = Number(v);
-                        if (!(n > 0) || n === 1) core.del(this.d.display, 'cursor'); else core.set(this.d.display, 'cursor', { sensitivity: n });
+                        const o = Object.assign({}, this.cursorObj());
+                        if (!(n > 0) || n === 1) delete o.sensitivity; else o.sensitivity = n;
+                        this.saveCursor(o);
+                    },
+                    setCursorInput(name, on) {
+                        const o = Object.assign({}, this.cursorObj());
+                        const set = ['mouse', 'touch', 'gamepad'].filter((i) => (i === name ? on : this.cursorInputs.includes(i)));
+                        if (!set.length) { Blockbench.showQuickMessage('El cursor necesita al menos un control', 2000); this.$forceUpdate(); return; }
+                        o.inputs = set;
+                        this.saveCursor(o);
+                    },
+                    setCursorAreaOn(on) {
+                        const o = Object.assign({}, this.cursorObj());
+                        if (on) o.area = [0, 0, 16, 16]; else delete o.area;
+                        this.saveCursor(o);
+                    },
+                    setCursorArea(i, v) {
+                        const o = Object.assign({}, this.cursorObj());
+                        const a = (this.cursorArea || [0, 0, 16, 16]).slice();
+                        a[i] = Number(v) || 0;
+                        o.area = a;
+                        this.saveCursor(o);
+                    },
+                    addList() {
+                        Blockbench.textPrompt('Nombre de la lista', 'items', (v) => {
+                            v = core.sanitizeId(v);
+                            if (!this.d.lists) core.set(this.d, 'lists', {});
+                            if (this.d.lists[v]) return;
+                            core.set(this.d.lists, v, { fn: v, size: 8 });
+                            touch();
+                        });
+                    },
+                    delList(k) {
+                        core.del(this.d.lists, k);
+                        if (!Object.keys(this.d.lists).length) core.del(this.d, 'lists');
+                        touch();
+                    },
+                    renameList(k) {
+                        Blockbench.textPrompt('Nuevo nombre de la lista', k, (v) => {
+                            v = core.sanitizeId(v);
+                            if (v === k || this.d.lists[v]) return;
+                            const rebuilt = {};
+                            for (const [n, l] of Object.entries(this.d.lists)) rebuilt[n === k ? v : n] = l; // keeps the order
+                            core.set(this.d, 'lists', rebuilt);
+                            for (const s of this.d.screens || []) for (const e of s.elements || []) if (e.slot && e.slot.list === k) core.set(e.slot, 'list', v);
+                            touch();
+                        });
+                    },
+                    setListSize(k, v) {
+                        const l = this.d.lists[k];
+                        const n = Math.max(1, Math.min(24, Math.floor(Number(v)) || 1));
+                        core.set(l, 'size', n);
+                        for (const s of this.d.screens || []) for (const e of s.elements || []) if (e.slot && e.slot.list === k && e.slot.index >= n) core.set(e.slot, 'index', n - 1);
+                        touch();
+                    },
+                    setListColor(k, on) {
+                        const l = this.d.lists[k];
+                        if (on) core.set(l, 'color', true); else { core.del(l, 'color'); core.del(l, 'tint_strength'); }
+                        touch();
+                    },
+                    setListVariants(k, on) {
+                        const l = this.d.lists[k];
+                        if (on) core.set(l, 'variants', { count: 16, step: [16, 0] }); else core.del(l, 'variants');
+                        touch();
+                    },
+                    setVarCount(k, v) { core.set(this.d.lists[k].variants, 'count', Math.max(2, Math.min(256, Math.floor(Number(v)) || 2))); touch(); },
+                    setVarStep(k, i, v) {
+                        const st = this.d.lists[k].variants.step.slice();
+                        st[i] = Number(v) || 0;
+                        if (st[0] === 0 && st[1] === 0) { Blockbench.showQuickMessage('El paso no puede ser 0, 0', 2000); this.$forceUpdate(); return; }
+                        core.set(this.d.lists[k].variants, 'step', st);
+                        touch();
+                    },
+                    setListTint(k, v) {
+                        const l = this.d.lists[k];
+                        if (v === '') core.del(l, 'tint_strength'); else core.set(l, 'tint_strength', Math.max(0, Math.min(1, Number(v) || 0)));
                         touch();
                     },
                     setCursorTex(name) {

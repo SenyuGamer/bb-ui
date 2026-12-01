@@ -1,8 +1,8 @@
 // BB UI sessions: one per player, one display entity per session.
 import { world, system, InputPermissionCategory, InputMode, HudElement, HudVisibility } from "@minecraft/server";
 import { UI_REGISTRY } from "./generated/ui_registry.js";
-import { getQueryNumber, evalCondition, substituteQueries } from "./queries.js";
-import { nextFocus, visibleButtons, MODEL_RIGHT_SIGN } from "./nav.js";
+import { getQueryNumber, evalCondition, substituteQueries, getListEntries, entryColor, entryVariant } from "./queries.js";
+import { nextFocus, visibleButtons, slotVisible, MODEL_RIGHT_SIGN } from "./nav.js";
 import { runAction } from "./actions.js";
 
 // getMovementVector(): x > 0 is a strafe to the LEFT (A key). Flip this constant if it turns out mirrored in game.
@@ -115,7 +115,32 @@ function applyEarlyProps(session) {
     }
     for (const n of m.numbers) setProp(session, `n${n.k}`, getQueryNumber(player, def, n.query));
     for (const c of m.conds) setProp(session, `v${c.k}`, evalCondition(player, def, c.cond));
+    applyLists(session);
     applyLangProp(session);
+}
+
+/** Slot lists: entries from registerUiList functions -> NS:m<j> (visibility bitmask) and NS:c<j>_<i> (RGB). */
+function applyLists(session) {
+    const { def, player } = session;
+    if (!def.lists) return;
+    session.lists = session.lists ?? {};
+    for (const [name, l] of Object.entries(def.lists)) {
+        const entries = getListEntries(player, def, name);
+        session.lists[name] = entries;
+        let mask = 0;
+        const packed = [];
+        entries.forEach((e, i) => {
+            if (e) mask += 2 ** i;
+            if (l.color) setProp(session, `c${l.j}_${i}`, e ? entryColor(e) : 0xffffff);
+            if (l.variants) {
+                const { bits, per, count } = l.variants;
+                const k = Math.floor(i / per);
+                packed[k] = (packed[k] ?? 0) + entryVariant(e, count) * 2 ** (bits * (i % per));
+            }
+        });
+        setProp(session, `m${l.j}`, mask);
+        packed.forEach((v, k) => setProp(session, `w${l.j}_${k}`, v));
+    }
 }
 
 /** `lang` entity property = index of the player's language in def.languages (only UIs with 2+ languages have it). */
@@ -170,6 +195,7 @@ export function refreshSession(session) {
     const m = session.meta;
     for (const n of m.numbers) setProp(session, `n${n.k}`, getQueryNumber(player, def, n.query));
     for (const c of m.conds) setProp(session, `v${c.k}`, evalCondition(player, def, c.cond));
+    applyLists(session);
     // keep focus on a visible button
     const vis = visibleButtons(session);
     if (vis.length && !vis.includes(session.focus)) setFocus(session, vis[0], false);
@@ -235,7 +261,39 @@ function horizontalDir(player) {
     return { x: -Math.sin(yaw), z: Math.cos(yaw) };
 }
 
-function computeLayout(player, def, source, scale = 1) {
+const sub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
+const norm = (v) => {
+    const l = Math.hypot(v.x, v.y, v.z) || 1;
+    return { x: v.x / l, y: v.y / l, z: v.z / l };
+};
+
+/**
+ * Layout chosen by the script (openUi options): `location` = where the UI entity stands (its origin), `camera.location` /
+ * `camera.facing` = camera position and the point it looks at. Missing parts fall back to the usual layout. The
+ * calibration scale moves the UI along the camera->UI line.
+ */
+function placedLayout(player, def, place, scale) {
+    const display = def.display ?? {};
+    const centerY = def.centerY ?? 0;
+    const head = player.getHeadLocation();
+    const d = horizontalDir(player);
+    const cam = place.camera?.location ?? { x: head.x + d.x * CAMERA_FORWARD, y: head.y, z: head.z + d.z * CAMERA_FORWARD };
+    let e;
+    if (place.location) {
+        const v = sub(place.location, cam);
+        e = { x: cam.x + v.x / scale, y: cam.y + v.y / scale, z: cam.z + v.z / scale };
+    } else {
+        // no UI location: in front of the camera, toward camera.facing (or the player's view)
+        const dir = place.camera?.facing ? norm(sub(place.camera.facing, cam)) : { x: d.x, y: 0, z: d.z };
+        const dist = (display.distance ?? 2.5) / scale;
+        e = { x: cam.x + dir.x * dist, y: cam.y + dir.y * dist - centerY, z: cam.z + dir.z * dist };
+    }
+    const face = place.camera?.facing ?? { x: e.x, y: e.y + centerY, z: e.z };
+    return { entityLoc: e, camLoc: cam, faceLoc: face };
+}
+
+function computeLayout(player, def, source, scale = 1, place) {
+    if (place && (place.location || place.camera)) return placedLayout(player, def, place, scale);
     const display = def.display ?? {};
     const head = player.getHeadLocation();
     const dist = (display.distance ?? 2.5) / scale;
@@ -336,12 +394,23 @@ function reveal(session, fading) {
             console.warn(`[bb_ui] hide HUD failed: ${e}`);
         }
     }
+    if (def.display?.hide_player) {
+        try {
+            if (!player.getEffect("invisibility")) {
+                player.addEffect("invisibility", 20000000, { showParticles: false });
+                session.addedInvisibility = true;
+            }
+        } catch (e) {
+            console.warn(`[bb_ui] hide player failed: ${e}`);
+        }
+    }
     updateActionbar(session);
     play(session, "open");
 }
 
 /**
- * opts: { source?, calibrate? (force calibration), fade? (false: no fade-in) }
+ * opts: { source?, calibrate? (force calibration), fade? (false: no fade-in),
+ *         location?, camera?: { location?, facing? } (layout chosen by the script, see placedLayout) }
  */
 export function openSession(player, id, opts = {}) {
     const def = UI_REGISTRY[id];
@@ -354,7 +423,8 @@ export function openSession(player, id, opts = {}) {
     const saved = calibOn ? readScale(player) : undefined;
     const calib = calibOn && (opts.calibrate === true || saved === undefined);
     const scale = saved ?? 1;
-    const { entityLoc, camLoc, faceLoc } = computeLayout(player, def, opts.source, scale);
+    const place = opts.location || opts.camera ? { location: opts.location, camera: opts.camera } : undefined;
+    const { entityLoc, camLoc, faceLoc } = computeLayout(player, def, opts.source, scale, place);
     const entity = player.dimension.spawnEntity(def.entity, entityLoc, { initialRotation: 0 });
     const fade = opts.fade === false ? null : fadeConfig(def);
     const session = {
@@ -370,6 +440,8 @@ export function openSession(player, id, opts = {}) {
         calib,
         camLoc,
         faceLoc,
+        entityLoc,
+        place,
         bd: backdropOffset(entityLoc, camLoc),
         yaw: yawToward(entityLoc, camLoc),
         screenId: def.start_screen,
@@ -389,6 +461,7 @@ export function openSession(player, id, opts = {}) {
     try {
         entity.addTag(`bb_ui:${player.id}`);
         entity.teleport(entityLoc, { rotation: FIXED_ROTATION });
+        applyLists(session); // slot visibility decides the default focus
         session.focus = defaultFocus(session);
         applyEarlyProps(session); // yaw, bd, screen, focus, ...: before the fade reaches black; `viewer` waits for the reveal
         player.inputPermissions.setPermissionCategory(InputPermissionCategory.Camera, false);
@@ -456,6 +529,9 @@ export function closeSession(session, reason = "close", { entityDeferred = false
             }
             try { player.onScreenDisplay.setActionBar(""); } catch {}
         }
+        if (session.addedInvisibility) {
+            try { player.removeEffect("invisibility"); } catch {}
+        }
         try { player.removePropertyOverrideForEntity(entity, `${def.namespace}:viewer`); } catch {}
     };
     const kill = () => {
@@ -485,15 +561,16 @@ export function closeSession(session, reason = "close", { entityDeferred = false
 function applyScale(session, scale) {
     const { player, def, entity } = session;
     session.scale = scale;
-    const { entityLoc, camLoc, faceLoc } = computeLayout(player, def, session.source, scale);
+    const { entityLoc, camLoc, faceLoc } = computeLayout(player, def, session.source, scale, session.place);
     entity.teleport(entityLoc, { rotation: FIXED_ROTATION });
+    session.entityLoc = entityLoc;
     const c = session.camLoc;
     session.faceLoc = faceLoc;
     session.bd = backdropOffset(entityLoc, camLoc);
     session.yaw = yawToward(entityLoc, camLoc);
     setProp(session, "yaw", session.yaw);
     if (def.display?.backdrop !== false) setProp(session, "bd", session.bd);
-    if (Math.hypot(c.x - camLoc.x, c.y - camLoc.y, c.z - camLoc.z) > 1e-4 || def.display?.anchor === "trigger") {
+    if (Math.hypot(c.x - camLoc.x, c.y - camLoc.y, c.z - camLoc.z) > 1e-4 || def.display?.anchor === "trigger" || session.place) {
         applyCamera(session, camLoc, faceLoc, 0);
     } else {
         session.camLoc = camLoc;
@@ -549,10 +626,15 @@ export function applySettings(session, { recalibrate = false } = {}) {
     }
 }
 
+// display.cursor.inputs -> InputMode values that turn the cursor on (default: mouse only)
+const CURSOR_INPUT_MODES = { mouse: "KeyboardAndMouse", touch: "Touch", gamepad: "Gamepad" };
+
 function mouseWanted(session) {
-    if (!session.def.cursor) return false;
+    const c = session.def.cursor;
+    if (!c) return false;
     try {
-        return session.player.inputInfo.lastInputModeUsed === InputMode.KeyboardAndMouse;
+        const mode = session.player.inputInfo.lastInputModeUsed;
+        return (c.inputs ?? ["mouse"]).some((k) => InputMode[CURSOR_INPUT_MODES[k]] === mode);
     } catch {
         return false;
     }
@@ -628,7 +710,9 @@ function cursorTick(session) {
     if (Math.abs(rot.x) > CURSOR_PITCH_LIMIT) {
         // keep the pitch away from +-90, where the mouse stops turning the player
         try {
-            player.teleport(player.location, { keepVelocity: false, rotation: { x: 0, y: rot.y } });
+            // a rider is turned in place: a teleport would dismount it
+            if (isRiding(player)) player.setRotation({ x: 0, y: rot.y });
+            else player.teleport(player.location, { keepVelocity: false, rotation: { x: 0, y: rot.y } });
             session.prevRot = undefined;
             session.cursorSkipUntil = tickCount + CURSOR_RESYNC_TICKS;
         } catch {}
@@ -647,12 +731,57 @@ function cursorTick(session) {
     if (h >= 0 && h !== session.focus) setFocus(session, h);
 }
 
+/**
+ * Where the cursor is: model px (x, y), position inside the UI bounds (u: 0 left .. 1 right, v: 0 bottom .. 1 top), the
+ * button under it, the point in the world on the UI plane and the ray from the camera through it (for raycasts beyond
+ * the UI, e.g. a canvas the camera looks at). null when the UI has no cursor or it is not in use.
+ */
+export function cursorInfo(session) {
+    const { def } = session;
+    if (!def.cursor || !session.mouse || session.cx === undefined) return null;
+    const b = def.cursor.bounds;
+    const e = session.entityLoc;
+    const cam = session.camLoc;
+    const f = norm({ x: e.x - cam.x, y: 0, z: e.z - cam.z });
+    const right = { x: -f.z, y: 0, z: f.x }; // screen right in the world (east when looking north)
+    const kx = (session.cx * MODEL_RIGHT_SIGN) / 16;
+    const world = { x: e.x + right.x * kx, y: e.y + session.cy / 16, z: e.z + right.z * kx };
+    const bones = def.buttons?.[session.screenId] ?? [];
+    return {
+        x: session.cx,
+        y: session.cy,
+        u: (session.cx - b[0]) / (b[2] - b[0] || 1),
+        v: (session.cy - b[1]) / (b[3] - b[1] || 1),
+        hidden: !!session.cursorHidden,
+        bone: session.hover >= 0 ? bones[session.hover] ?? null : null,
+        world,
+        ray: { origin: { ...cam }, direction: norm(sub(world, cam)) },
+    };
+}
+
+const clickHandlers = [];
+/** fn(player, { uiId, screen, cursor }) on every cursor click, before the button under it; return true to consume it. */
+export function addClickHandler(fn) {
+    clickHandlers.push(fn);
+}
+
 /** Left/right click with the mouse: presses the button under the cursor. */
 export function mouseClick(session) {
     if (!session.active || session.closing || !session.mouse) return;
     if (session.calib) {
         acceptFocus(session);
         return;
+    }
+    if (clickHandlers.length && tickCount - session.openedTick >= INPUT_GRACE_TICKS) {
+        const ctx = { uiId: session.id, screen: session.screenId, cursor: cursorInfo(session) };
+        for (const fn of clickHandlers) {
+            try {
+                if (fn(session.player, ctx) === true) return;
+            } catch (e) {
+                console.warn(`[bb_ui] click handler failed: ${e}`);
+            }
+            if (!session.active) return;
+        }
     }
     // cursor hidden by WASD: the click presses the button chosen with the keys
     if (session.cursorHidden || (session.hover >= 0 && session.hover === session.focus)) acceptFocus(session);
@@ -670,7 +799,7 @@ export function acceptFocus(session) {
     if (!bone) return;
     const screen = session.meta.screenById[session.screenId];
     const el = screen?.elements?.find((e) => e.bone === bone && e.type === "button");
-    if (!el || !evalCondition(session.player, session.def, el.visible_if)) return;
+    if (!el || !evalCondition(session.player, session.def, el.visible_if) || !slotVisible(session, el)) return;
     play(session, "accept");
     if (session.def.pressBones?.includes(bone)) {
         // press.<bone> animation: NS:press = button index + 1 for pressTicks; the action runs right away
@@ -699,6 +828,15 @@ function readDir(player) {
     return null;
 }
 
+/** A seated player (stool, boat, horse...) is not pinned: teleporting a rider dismounts it. */
+function isRiding(player) {
+    try {
+        return !!player.getComponent("minecraft:riding")?.entityRidingOn;
+    } catch {
+        return false;
+    }
+}
+
 function tickSession(session) {
     const { player, entity } = session;
     if (!player.isValid || !entity.isValid) {
@@ -708,7 +846,7 @@ function tickSession(session) {
     // keep the player pinned (WASD / creative double-jump flight still move them with LateralMovement off)
     const a = session.anchor;
     const pl = player.location;
-    if (a && (player.dimension.id !== a.dim || Math.hypot(pl.x - a.loc.x, pl.y - a.loc.y, pl.z - a.loc.z) > 0.05)) {
+    if (a && !isRiding(player) && (player.dimension.id !== a.dim || Math.hypot(pl.x - a.loc.x, pl.y - a.loc.y, pl.z - a.loc.z) > 0.05)) {
         player.teleport(a.loc, { dimension: world.getDimension(a.dim), keepVelocity: false, rotation: player.getRotation() });
     }
     if (session.revealed && tickCount >= session.reapplyAt && session.reapplyAt > 0) {

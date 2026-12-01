@@ -53,7 +53,9 @@ declared in `open[]`). A complete minimal project is in [`examples/`](examples):
 ## Script API
 
 ```js
-import { registerUiFunction, registerUiQuery, openUi, closeUi, isUiOpen, gotoScreen, refreshUi } from "./bb_ui/api.js";
+import {
+    registerUiFunction, registerUiQuery, registerUiList, openUi, closeUi, isUiOpen, gotoScreen, refreshUi, getUiCursor, onUiClick,
+} from "./bb_ui/api.js";
 ```
 
 See [`bb_ui/runtime/README.md`](bb_ui/runtime/README.md) and the spec in [`docs/CONTRACT.md`](docs/CONTRACT.md).
@@ -63,7 +65,9 @@ See [`bb_ui/runtime/README.md`](bb_ui/runtime/README.md) and the spec in [`docs/
 - One UI per player at a time; max 32 entity properties per UI (3 base + one per `number` + one per `visible_if`).
 - Numbers are non-negative integers up to 999999999, drawn with a built-in 3x5 digit font.
 - One texture per UI; geometry must be a single `minecraft:geometry` (format 1.12.0+).
-- Needs the Script API camera/input APIs; no touch-specific controls are provided beyond movement/jump/sneak.
+- Needs the Script API camera/input APIs. The cursor follows the player's turn: mouse by default; touch drag and the gamepad
+  right stick with `display.cursor.inputs` (not yet verified in game).
+- Slot lists (`lists` + `slot`): up to 24 slots per list, shown and tinted per player by a script (`registerUiList`).
 - Game behavior was developed on Bedrock 1.21.90+; the example has not been re-tested in game after being split out.
 
 ## Claude / MCP

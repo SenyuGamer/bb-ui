@@ -15,6 +15,14 @@ function subst(text, player) {
     return String(text).replace(/\{player\}/g, player.name);
 }
 
+/** { list, index, value } when the bone is a slot of a list on the current screen, else null. */
+function slotOf(session, bone) {
+    const el = session.meta.screenById[session.screenId]?.elements?.find((e) => e.bone === bone);
+    if (!el?.slot) return null;
+    const { list, index } = el.slot;
+    return { list, index, value: session.lists?.[list]?.[index] ?? null };
+}
+
 export function runAction(session, action, bone) {
     if (!action || !session.active) return;
     const { player } = session;
@@ -59,7 +67,7 @@ export function runAction(session, action, bone) {
                 console.warn(`[bb_ui] script function '${action.fn}' is not registered`);
                 break;
             }
-            fn(player, { uiId: session.id, screen: session.screenId, bone, args: action.args ?? {}, session });
+            fn(player, { uiId: session.id, screen: session.screenId, bone, args: action.args ?? {}, slot: slotOf(session, bone), session });
             break;
         }
         case "set":

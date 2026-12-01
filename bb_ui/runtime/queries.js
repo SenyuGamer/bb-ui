@@ -72,3 +72,48 @@ export function substituteQueries(text, player, def) {
         return typeof v === "number" ? String(clampNumber(v)) : String(v);
     });
 }
+
+// ---------- slot lists ----------
+const scriptLists = new Map();
+
+/**
+ * Register a slot list: (player) => Array of entries, one per slot (index = slot.index). A falsy entry hides the slot.
+ * An entry may be `true`, a "#rrggbb" string, a 0xRRGGBB number, or an object { color?, ...anything }: the whole entry
+ * reaches script actions as ctx.slot.value. Referenced by `lists.<name>.fn` in ui.json.
+ */
+export function registerUiList(name, fn) {
+    scriptLists.set(name, fn);
+}
+
+/** Entries of a list of a UI definition for a player (always an array of length size). */
+export function getListEntries(player, def, name) {
+    const l = def.lists?.[name];
+    if (!l) return [];
+    let arr = [];
+    const fn = scriptLists.get(l.fn);
+    if (fn) {
+        try {
+            const v = fn(player);
+            if (Array.isArray(v)) arr = v;
+        } catch (e) {
+            console.warn(`[bb_ui] list '${name}' failed: ${e}`);
+        }
+    }
+    const out = new Array(l.size);
+    for (let i = 0; i < l.size; i++) out[i] = arr[i] ?? null;
+    return out;
+}
+
+/** Slot variant index 0..count-1 from an entry `{ variant }` (0 otherwise). */
+export function entryVariant(entry, count) {
+    const v = entry && typeof entry === "object" ? Math.floor(Number(entry.variant)) : 0;
+    return Number.isFinite(v) ? Math.max(0, Math.min(count - 1, v)) : 0;
+}
+
+/** Slot RGB as an int 0..0xFFFFFF (white when the entry has no color). */
+export function entryColor(entry) {
+    let c = entry && typeof entry === "object" ? entry.color : entry;
+    if (typeof c === "string" && /^#?[0-9a-fA-F]{6}$/.test(c)) return parseInt(c.replace("#", ""), 16);
+    if (typeof c === "number" && Number.isFinite(c)) return Math.max(0, Math.min(0xffffff, Math.floor(c)));
+    return 0xffffff;
+}

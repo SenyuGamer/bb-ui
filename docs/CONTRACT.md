@@ -32,8 +32,12 @@ RP las lee con `q.property(...)`.
     "backdrop": { "color": "#000000" }, // opcional; def. activado, opaco (`opacity` se acepta pero se ignora: un telón translúcido se dibuja encima de la UI); false = sin telón de fondo (ver 3, "Telón")
     "fade": { "in": 0.15, "hold": 0.3, "out": 0.35, "color": "#000000" }, // opcional; def. con estos valores; false = sin fundido (segundos)
     "hide_hud": true,                 // def. true: oculta el HUD (menos el actionbar) mientras la UI está abierta
+    "hide_player": false,             // def. false: true = efecto invisibilidad (sin partículas) mientras la UI está abierta, para que el propio
+                                      // cuerpo no tape la vista con una cámara propia; se quita al cerrar solo si lo puso bb-ui (no oculta el objeto en la mano)
     "calibrate": true,                // def. true: la primera vez que un jugador abre una UI calibra el tamaño (ver 4)
-    "cursor": { "sensitivity": 1 },   // opcional; def. activado; false = sin cursor de ratón (ver 4, "Cursor")
+    "cursor": { "sensitivity": 1,     // opcional; def. activado; false = sin cursor de ratón (ver 4, "Cursor")
+                "inputs": ["mouse"],  // opcional; con qué entradas se usa el cursor: "mouse" | "touch" | "gamepad" (def. solo "mouse")
+                "area": [-80, -40, 120, 60] }, // opcional; rectángulo [x0,y0,x1,y1] (px del modelo) por el que se mueve el cursor; def. el de la UI
     "sounds": { "move": "random.click", "accept": "random.orb", "open": "random.pop", "close": "random.pop" } // opcional
   },
   "open": [                           // uno o varios métodos
@@ -67,9 +71,15 @@ RP las lee con `q.property(...)`.
     "coins": { "source": "dynamic_property", "key": "bbui:coins", "default": 0 },
     "level": { "source": "script", "fn": "getLevel" },
     "score": { "source": "scoreboard", "objective": "money" }
+  },
+  "lists": {                          // opcional: huecos rellenados por script (ver "Listas de huecos")
+    "dyes": { "fn": "paletteDyes", "size": 16, "color": true, "tint_strength": 1 },
+    "brushes": { "fn": "paletteBrushes", "size": 16, "variants": { "count": 32, "step": [16, 0] } }
   }
 }
 ```
+Un elemento puede ser un hueco de una lista: `{ "bone": "dye_3", "type": "button", "slot": { "list": "dyes", "index": 3, "tint": true },
+"action": { "type": "script", "fn": "pickDye" } }`.
 Bones: todos los huesos referenciados deben existir en `geo.json`. Huesos que no aparecen en ninguna pantalla ni
 como elemento son **siempre visibles** (fondo común). Huesos de `screens[].bones` y de los elementos solo se ven en
 su pantalla.
@@ -84,6 +94,33 @@ su pantalla.
 - Geometría: una por idioma (`geometry.bb_ui.<id>` para el primero, `geometry.bb_ui.<id>.lang<i>` para los demás). Cada una deja fuera los huesos traducidos a otro idioma (con su subárbol), y el render controller elige la del jugador con `Array.lang[q.property('<ns>:lang')]`. Así ninguna geometría lleva los huesos de todos los idiomas: Bedrock solo dibuja los primeros 127 huesos de una geometría, y el filtro avisa si una pasa de ahí.
 - Idioma del jugador: dynamic property `bb_ui:lang` (código, compartida por todas las UIs); si falta o no está en `languages`, se usa el primero. El registro generado incluye `languages` y `translations`.
 - La acción `settings` añade (si la UI tiene 2+ idiomas) un desplegable "Idioma / Language" con los nombres (es Español, en English, pt Português, fr, de, it, ja, ko, zh, ru; si no, el código) y lo aplica al momento. Los textos del formulario salen en es/en/pt según el idioma actual (por defecto español).
+
+### Listas de huecos (`lists`, opcional)
+Para contenido que depende del jugador (p. ej. los tintes que lleva en el inventario): el artista modela N huecos fijos y un
+script decide cuáles se ven y de qué color.
+- `lists.<nombre>`: `fn` (función registrada con `registerUiList(fn, (player) => entries[])`), `size` (1..24 huecos),
+  `color` (bool, def. false: si es true los huecos se tiñen con el color de su entrada), `tint_strength` (0..1, def. 1),
+  `variants` (opcional: `{ count: 2..256, step: [dx, dy] }` en píxeles de textura: el artista mapea el UV del hueco a la variante 0 de una
+  tira de colores/iconos; la variante n desplaza el UV `n * step`).
+- Elemento `slot: { list, index, tint? }` en button/image/model/number: el hueso solo se ve si `entries[index]` es verdadero. Con
+  `color:true` el hueso (y su subárbol) se tiñe con el color de la entrada salvo `tint:false` (p. ej. el marco del hueco). Pinta el arte
+  del hueco en blanco/gris: el tinte usa `overlay_color` (mezcla hacia el color con alfa `tint_strength`; mantiene la transparencia de la
+  textura). Los botones de huecos vacíos no reciben foco ni clics.
+- Elemento con `slot.variant: false`: ese hueso no usa las variantes de la lista (p. ej. el marco).
+- Entradas: falsy = hueco vacío; `true`; `"#rrggbb"`; número `0xRRGGBB`; u objeto `{ color?, variant?, ...lo que quieras }`
+  (`variant` = índice 0..count-1, def. 0). La entrada completa
+  llega a las acciones `script` como `ctx.slot = { list, index, value }`.
+- Se reevalúan al abrir, tras cada acción y cada 10 ticks (o con `refreshUi`).
+- Filtro: por lista `NS:m<j>` (int, máscara de visibilidad, rango `0..2^size-1`) y, si `color`, `NS:c<j>_<i>` (int RGB `0..16777215`) por
+  hueco; con `variants`, `NS:w<j>_<k>` (int) con las variantes empaquetadas: `bits = ceil(log2(count))` por hueco, `floor(24/bits)` huecos
+  por propiedad (24 bits: exactos como float en Molang), hueco i en la propiedad `k = floor(i/per)`, posición `i % per`. Cuentan en el
+  límite de 32: 1 (máscara) + size (si color) + ceil(size/per) (si variants). Ej.: 16 pinceles con 32 iconos = 1 + 4. Condición del hueso: `math.mod(math.floor(NS:m<j> / 2^i), 2) >= 1`. Cada hueso teñido
+  se dibuja con su propio render controller `controller.render.bb_ui.<ID>.slot_<j>_<i>_<hueso>` (misma geometría, solo ese hueso,
+  `overlay_color` desde `NS:c<j>_<i>` y/o `uv_anim.offset = variante * step / tamaño de textura`), justo después del principal
+  (encima, con xray), y el principal lo oculta. El registro lleva `lists: { <nombre>: { j, fn, size, color, variants: { count, bits, per } | null } }`.
+- Los render controllers con variantes usan el material `bb_ui.xray_uv` (o `bb_ui.flat_uv` sin xray): el mismo con `+defines: ["USE_UV_ANIM"]`,
+  sin el cual el shader ignora `uv_anim` (en juego todos los huecos salían con la variante 0).
+- Sin verificar en juego: que `overlay_color` tiña con el material `bb_ui.xray`.
 
 ### Acciones (`action`)
 | type | campos | efecto |
@@ -223,7 +260,9 @@ Es un aviso (`console.warn`): un hueso animado (clave de `bones`) que no está e
 - HUD (`display.hide_hud`): al abrir `onScreenDisplay.setHudVisibility(HudVisibility.Hide, [PaperDoll, Armor, ToolTips, Crosshair, Hotbar, Health,
   ProgressBar, Hunger, AirBubbles, HorseHealth, StatusEffects, ItemText])`. El actionbar no es un `HudElement`, por lo que no se oculta;
   `TouchControls` se deja visible (hacen falta para Saltar/Agachar en móvil). Al cerrar (toda ruta) `resetHudElementsVisibility()`.
-- Cursor (`display.cursor`, def. activado): mientras `player.inputInfo.lastInputModeUsed === InputMode.KeyboardAndMouse` la cámara
+- Cursor (`display.cursor`, def. activado): mientras `player.inputInfo.lastInputModeUsed` es una de las entradas de
+  `display.cursor.inputs` (def. `["mouse"]` = `KeyboardAndMouse`; `"touch"` = `Touch`, `"gamepad"` = `Gamepad`: arrastrar el dedo o el
+  stick derecho giran al jugador igual que el ratón; sin verificar en juego) la cámara
   del jugador se desbloquea (la vista sigue fija en la UI) y el giro del jugador mueve un cursor: girar `120 / sensitivity` grados
   recorre todo el ancho de la UI (derecha = +X del modelo, mirar abajo = cursor abajo); el pitch vuelve a 0 al pasar de ±45°. El botón
   visible cuyo rectángulo (bbox de sus cubos + 0.75 px, mínimo 6x6 px) contiene la punta recibe el foco. Clic = cualquier vía por la que
@@ -236,7 +275,10 @@ Es un aviso (`console.warn`): un hueso animado (clave de `bones`) que no está e
   `textures/bb_ui/<ID>_cursor.png` (la de `data/bb_ui/<ID>/cursor.png` si existe, punta en el píxel de arriba a la izquierda; si no, una
   flecha generada), render controller `controller.render.bb_ui.<ID>.cursor` (último: se dibuja encima, material `bb_ui.xray`, visible
   con `viewer && NS:cur`) y `animation.bb_ui.<ID>.cursor` (`position = [NS:cx, NS:cy, 0]`). El registro lleva
-  `cursor: { sensitivity, bounds: [x0,y0,x1,y1], rects: { <hueso>: [x0,y0,x1,y1] } }` (null si `cursor:false`).
+  `cursor: { sensitivity, inputs, bounds: [x0,y0,x1,y1], rects: { <hueso>: [x0,y0,x1,y1] } }` (null si `cursor:false`); `bounds` =
+  `display.cursor.area` si existe (el cursor puede salir de la UI, p. ej. sobre un lienzo), si no la bbox de la UI.
+  Clic fuera de botones: `onUiClick(fn)` recibe todos los clics del cursor (con el punto en el mundo y el rayo desde la cámara de
+  `getUiCursor`), antes del botón; si devuelve `true` el botón no se pulsa.
   Velocidad final = `ancho / 120°` × `display.cursor.sensitivity` × sensibilidad del jugador (`bb_ui:cursor_sens`, def. 1). Tras
   recentrar el pitch se ignoran 4 ticks de giro y cualquier giro de más de 35° en un tick (resincronización, no ratón).
   Rectángulos de clic: bbox + 1.2% del alto de la UI, mínimo 5% del alto; si se solapan gana el centro más cercano.
@@ -248,9 +290,21 @@ Es un aviso (`console.warn`): un hueso animado (clave de `bones`) que no está e
   mientras se mantiene, recolocando la entidad en vivo. Saltar guarda `bb_ui:scale` y continúa a la UI normal (`calib = false`);
   Agachar guarda 1.0 y continúa. Comando `<namespace>:calibrate` (namespace de las UIs: Bedrock exige un solo namespace para todos los comandos custom del pack; permiso `any`, registrado si alguna UI tiene `calibrate !== false`): borra
   `bb_ui:scale` y abre la calibración en la última UI abierta por el jugador (o la primera del registro con calibración).
+- Jugador montado (`minecraft:riding` con `entityRidingOn`, p. ej. sentado en un taburete): no se le fija la posición (teletransportar a un
+  jinete lo desmonta). Con el cursor, el pitch se recentra con `setRotation` en vez de teleport. Cualquier cierre restaura cámara y permisos igual.
+  Probado en juego (1.26.60): montado, Agachar NO emite `playerButtonInput` (no cierra la UI: hace falta un botón de cerrar), y Saltar
+  baja al jugador de la montura salvo que el add-on bloquee `InputPermissionCategory.Dismount`/`Jump`.
 - Cerrar: `camera.clear()`, `setFov` por defecto (`camera.clear` + `setDefaultCamera` si hace falta), restaura permisos,
   elimina la entidad, limpia actionbar.
 - API pública (`BP/scripts/<scriptsPath>/api.js`, reexportada por `index.js`):
   `registerUiFunction(name, (player, ctx) => void)`, `registerUiQuery(name, (player) => number|string)`,
-  `openUi(player, id, {source?})`, `closeUi(player)`, `isUiOpen(player)`, `gotoScreen(player, screenId)`,
-  `refreshUi(player)`, `openCalibration(player, uiId?)` (abre la UI en modo calibración aunque `bb_ui:scale` ya exista; `uiId` def. última abierta / primera con calibración; no borra `bb_ui:scale`). `ctx = { uiId, screen, bone, args, session }`.
+  `registerUiList(name, (player) => entries[])` (ver "Listas de huecos"),
+  `openUi(player, id, {source?, location?, camera?: {location?, facing?}})` (`location` = origen de la entidad UI; `camera` = posición
+  de la cámara y punto al que mira; la UI siempre gira hacia la cámara; sin `location` va `display.distance` delante de la cámara hacia
+  `facing`; la calibración acerca/aleja la UI sobre la línea cámara-UI. Con la cámara mirando a otro sitio pon `display.backdrop: false`:
+  el telón se coloca entre la cámara y la UI y taparía la vista),
+  `getUiCursor(player)` (`{ x, y, u, v, hidden, bone, world, ray: { origin, direction } }` o `null`: px del modelo, posición 0..1 en
+  `bounds`, botón bajo el cursor, punto en el plano de la UI y rayo desde la cámara; signos sin verificar en juego),
+  `onUiClick((player, { uiId, screen, cursor }) => boolean?)`,
+  `closeUi(player)`, `isUiOpen(player)`, `gotoScreen(player, screenId)`,
+  `refreshUi(player)`, `openCalibration(player, uiId?)` (abre la UI en modo calibración aunque `bb_ui:scale` ya exista; `uiId` def. última abierta / primera con calibración; no borra `bb_ui:scale`). `ctx = { uiId, screen, bone, args, slot, session }` (`slot` = `{ list, index, value }` o `null`).

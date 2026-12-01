@@ -46,6 +46,17 @@ const OPS = ['==', '!=', '>', '>=', '<', '<='];
 const ELEMENT_TYPES = ['button', 'image', 'model', 'number'];
 const PERMISSIONS = ['any', 'gamedirectors', 'admin'];
 const QUERY_SOURCES = ['dynamic_property', 'script', 'scoreboard'];
+const CURSOR_INPUTS = ['mouse', 'touch', 'gamepad'];
+// Slot lists: visibility is a bitmask in one int property, read in Molang as a float: 24 bits stay exact.
+const MAX_LIST_SIZE = 24;
+const SLOT_TYPES = ['button', 'image', 'model', 'number'];
+const MAX_VARIANTS = 256;
+/** Variant packing of a list: bits per slot, slots per int property (24 bits stay exact as a Molang float), properties. */
+function variantPacking(count, size) {
+  const bits = Math.max(1, Math.ceil(Math.log2(count)));
+  const per = Math.max(1, Math.floor(24 / bits));
+  return { bits, per, props: Math.ceil(size / per) };
+}
 
 const errors = [];
 function err(uiId, msg) {
@@ -183,7 +194,18 @@ function validate(uiId, ui, geoBones, usedGlobal) {
     if (cu && cu.sensitivity !== undefined && !(typeof cu.sensitivity === 'number' && cu.sensitivity > 0)) {
       err(uiId, 'display.cursor.sensitivity debe ser un numero > 0');
     }
-    for (const k of ['hide_hud', 'calibrate']) {
+    if (cu && cu.inputs !== undefined) {
+      if (!Array.isArray(cu.inputs) || cu.inputs.length === 0 || cu.inputs.some((x) => !CURSOR_INPUTS.includes(x))) {
+        err(uiId, `display.cursor.inputs debe ser una lista no vacia de: ${CURSOR_INPUTS.join(' | ')}`);
+      }
+    }
+    if (cu && cu.area !== undefined) {
+      const a = cu.area;
+      if (!Array.isArray(a) || a.length !== 4 || a.some((v) => typeof v !== 'number') || a[0] >= a[2] || a[1] >= a[3]) {
+        err(uiId, 'display.cursor.area debe ser [x0, y0, x1, y1] en pixeles del modelo, con x0 < x1 e y0 < y1');
+      }
+    }
+    for (const k of ['hide_hud', 'calibrate', 'hide_player']) {
       if (d[k] !== undefined && typeof d[k] !== 'boolean') err(uiId, `display.${k} debe ser booleano`);
     }
   }
@@ -197,6 +219,35 @@ function validate(uiId, ui, geoBones, usedGlobal) {
     if (def.source === 'dynamic_property' && typeof def.key !== 'string') err(uiId, `queries.${q}: falta key`);
     if (def.source === 'script' && typeof def.fn !== 'string') err(uiId, `queries.${q}: falta fn`);
     if (def.source === 'scoreboard' && typeof def.objective !== 'string') err(uiId, `queries.${q}: falta objective`);
+  }
+
+  // slot lists (filled by a script function: one entry per slot)
+  const lists = ui.lists === undefined ? {} : ui.lists;
+  if (!isObj(lists)) err(uiId, '"lists" debe ser un objeto');
+  let listProps = 0;
+  const listNames = new Set();
+  for (const [name, l] of Object.entries(isObj(lists) ? lists : {})) {
+    if (!NAME_RE.test(name)) err(uiId, `lists.${name}: nombre invalido ([a-z0-9_]+)`);
+    if (!isObj(l)) { err(uiId, `lists.${name}: debe ser un objeto`); continue; }
+    if (typeof l.fn !== 'string' || !l.fn) err(uiId, `lists.${name}: falta fn (funcion registrada con registerUiList)`);
+    if (!Number.isInteger(l.size) || l.size < 1 || l.size > MAX_LIST_SIZE) err(uiId, `lists.${name}: size debe ser entero 1-${MAX_LIST_SIZE}`);
+    if (l.color !== undefined && typeof l.color !== 'boolean') err(uiId, `lists.${name}: color debe ser booleano`);
+    if (l.tint_strength !== undefined && !(typeof l.tint_strength === 'number' && l.tint_strength >= 0 && l.tint_strength <= 1)) {
+      err(uiId, `lists.${name}: tint_strength debe ser un numero 0..1`);
+    }
+    if (l.variants !== undefined) {
+      const v = l.variants;
+      if (!isObj(v) || !Number.isInteger(v.count) || v.count < 2 || v.count > MAX_VARIANTS) {
+        err(uiId, `lists.${name}: variants.count debe ser entero 2-${MAX_VARIANTS}`);
+      } else if (!Array.isArray(v.step) || v.step.length !== 2 || v.step.some((x) => typeof x !== 'number') || (v.step[0] === 0 && v.step[1] === 0)) {
+        err(uiId, `lists.${name}: variants.step debe ser [dx, dy] en pixeles de textura (no los dos 0)`);
+      }
+    }
+    listNames.add(name);
+    listProps += 1 + (l.color && Number.isInteger(l.size) ? l.size : 0);
+    if (isObj(l.variants) && Number.isInteger(l.variants.count) && Number.isInteger(l.size)) {
+      listProps += variantPacking(l.variants.count, l.size).props;
+    }
   }
 
   // open methods
@@ -313,6 +364,16 @@ function validate(uiId, ui, geoBones, usedGlobal) {
         else checkQuery(v.query, `${ew}.visible_if`);
         condCount++;
       }
+      if (e.slot !== undefined) {
+        const sl = e.slot;
+        if (!isObj(sl) || !listNames.has(sl.list)) err(uiId, `${ew}: slot.list debe ser una de "lists"`);
+        else if (!Number.isInteger(sl.index) || sl.index < 0 || sl.index >= lists[sl.list].size) {
+          err(uiId, `${ew}: slot.index debe ser entero 0..${lists[sl.list].size - 1}`);
+        }
+        if (isObj(sl) && sl.tint !== undefined && typeof sl.tint !== 'boolean') err(uiId, `${ew}: slot.tint debe ser booleano`);
+        if (isObj(sl) && sl.variant !== undefined && typeof sl.variant !== 'boolean') err(uiId, `${ew}: slot.variant debe ser booleano`);
+        if (!SLOT_TYPES.includes(e.type)) err(uiId, `${ew}: slot no vale para type "${e.type}"`);
+      }
       if (e.type === 'button') {
         buttons.push(e.bone);
         if (e.action === undefined) err(uiId, `${ew}: el boton necesita action`);
@@ -351,9 +412,9 @@ function validate(uiId, ui, geoBones, usedGlobal) {
   // viewer, screen, focus, yaw (+ calib) (+ bd) (+ cur, cx, cy)
   const baseProps = 4 + (d && d.calibrate === false ? 0 : 1) + (d && d.backdrop === false ? 0 : 1) + (d && d.cursor === false ? 0 : 3);
   const langCount = langActive(ui) ? 1 : 0;
-  const propCount = baseProps + numberCount + condCount + langCount;
+  const propCount = baseProps + numberCount + condCount + langCount + listProps;
   if (propCount > MAX_PROPERTIES) {
-    err(uiId, `demasiadas propiedades de entidad: ${propCount} (maximo ${MAX_PROPERTIES}: ${baseProps} base + ${numberCount} numeros + ${condCount} visible_if + ${langCount} idioma)`);
+    err(uiId, `demasiadas propiedades de entidad: ${propCount} (maximo ${MAX_PROPERTIES}: ${baseProps} base + ${numberCount} numeros + ${condCount} visible_if + ${langCount} idioma + ${listProps} listas)`);
   }
   return { NS, maxButtons, propCount };
 }
@@ -940,6 +1001,14 @@ function writeEntityMaterials() {
     '+states': ['DisableDepthTest', 'DisableDepthWrite'],
   };
   doc.materials['bb_ui.flat:entity_alphatest'] = { '-defines': ['FANCY'] };
+  // slot variants move the UV with the render controller's uv_anim, which the shader only applies with USE_UV_ANIM
+  // (like vanilla charged_creeper / wither armor); without it every slot drew variant 0 (seen in game)
+  doc.materials['bb_ui.xray_uv:entity_alphatest'] = {
+    '-defines': ['FANCY'],
+    '+defines': ['USE_UV_ANIM'],
+    '+states': ['DisableDepthTest', 'DisableDepthWrite'],
+  };
+  doc.materials['bb_ui.flat_uv:entity_alphatest'] = { '-defines': ['FANCY'], '+defines': ['USE_UV_ANIM'] };
   // With a backdrop (alphablend, drawn in the blend pass) the UI must be drawn in the same pass, after it:
   // the same states over entity_alphablend (the UI textures only use alpha 0/255, so it looks the same).
   doc.materials['bb_ui.xray_blend:entity_alphablend'] = {
@@ -983,6 +1052,13 @@ async function generateUi(uiId, ui, geo, ctx) {
   };
   const digitConds = []; // for digits controller
   const focusAnims = []; // {s, i, bone}
+  // slot lists: NS:m<j> = visibility bitmask, NS:c<j>_<i> = RGB of slot i (lists with color)
+  const listIndex = {};
+  const listNames = Object.keys(isObj(ui.lists) ? ui.lists : {});
+  listNames.forEach((name, j) => { listIndex[name] = j; });
+  const tinted = new Map(); // bone -> { j, i, strength|null, variant|null }: slot bones drawn by their own render controller
+  const texW = geoDesc.description?.texture_width || 16;
+  const texH = geoDesc.description?.texture_height || 16;
   const normScreens = ui.screens.map((s, si) => {
     const scr = `${P('screen')} == ${si}`;
     buttons[s.id] = [];
@@ -993,6 +1069,21 @@ async function generateUi(uiId, ui, geo, ctx) {
         conditions[e.bone] = vk;
         expr += ` && ${P('v' + vk)}`;
         vk++;
+      }
+      if (e.slot) {
+        const j = listIndex[e.slot.list];
+        const l = ui.lists[e.slot.list];
+        expr += ` && math.mod(math.floor(${P('m' + j)} / ${2 ** e.slot.index}), 2) >= 1`;
+        const tint = l.color && e.slot.tint !== false;
+        let variant = null;
+        if (isObj(l.variants) && e.slot.variant !== false) {
+          const pk = variantPacking(l.variants.count, l.size);
+          const k = Math.floor(e.slot.index / pk.per);
+          const pos = e.slot.index % pk.per;
+          const idx = `math.mod(math.floor(${P(`w${j}_${k}`)} / ${2 ** (pk.bits * pos)}), ${2 ** pk.bits})`;
+          variant = { idx, du: l.variants.step[0] / texW, dv: l.variants.step[1] / texH };
+        }
+        if (tint || variant) tinted.set(e.bone, { j, i: e.slot.index, strength: tint ? (l.tint_strength ?? 1) : null, variant });
       }
       addCond(e.bone, expr);
       if (e.type === 'button') {
@@ -1090,6 +1181,18 @@ async function generateUi(uiId, ui, geo, ctx) {
   for (let k = 0; k < nk; k++) props[`${NS}:n${k}`] = { type: 'int', range: [0, 999999999], default: 0, client_sync: true };
   for (let k = 0; k < vk; k++) props[`${NS}:v${k}`] = { type: 'bool', default: false, client_sync: true };
   if (langActive(ui)) props[`${NS}:lang`] = { type: 'int', range: [0, Math.max(ui.languages.length - 1, 1)], default: 0, client_sync: true };
+  listNames.forEach((name, j) => {
+    const l = ui.lists[name];
+    props[`${NS}:m${j}`] = { type: 'int', range: [0, 2 ** l.size - 1], default: 0, client_sync: true };
+    if (l.color) for (let i = 0; i < l.size; i++) props[`${NS}:c${j}_${i}`] = { type: 'int', range: [0, 16777215], default: 16777215, client_sync: true };
+    if (isObj(l.variants)) {
+      const pk = variantPacking(l.variants.count, l.size);
+      for (let k = 0; k < pk.props; k++) {
+        const n = Math.min(pk.per, l.size - k * pk.per);
+        props[`${NS}:w${j}_${k}`] = { type: 'int', range: [0, 2 ** (pk.bits * n) - 1], default: 0, client_sync: true };
+      }
+    }
+  });
   const entityId = `${NS}:ui_${ID}`;
   writeJson(path.join(T_BP, `entities/bb_ui/${ID}.json`), {
     format_version: '1.21.0',
@@ -1207,6 +1310,19 @@ async function generateUi(uiId, ui, geo, ctx) {
   const warnOnce = (m) => { if (!warned.has(m)) { warned.add(m); console.warn(`[bb_ui] aviso: ${m}`); } };
   const partVis = [{ '*': viewer }];
   const partSeen = new Set();
+  // tinted slot bones are drawn by their own render controller (overlay_color = the slot's RGB), not by the main one.
+  // Without xray their descendants stay separate bones and go with them; with xray they are absorbed into the bone.
+  const tintOwner = new Map(); // bone name -> tinted element bone
+  for (const tb of tinted.keys()) {
+    const stack = [tb];
+    while (stack.length) {
+      const n = stack.pop();
+      if (tintOwner.has(n)) continue;
+      tintOwner.set(n, tb);
+      for (const ch of childrenOf.get(n) || []) stack.push(ch.name);
+    }
+  }
+  const tintVis = new Map(); // tinted element bone -> [{ bone: expr }]
   const langGeos = []; // [geometry key in the client entity, identifier]
   writeEntityMaterials();
   for (let li = 0; li < langs.length; li++) {
@@ -1240,6 +1356,13 @@ async function generateUi(uiId, ui, geo, ctx) {
       if (partSeen.has(b.name)) continue;
       partSeen.add(b.name);
       const e = mergedVis.has(b.name) ? mergedVis.get(b.name) : visOf(b.name);
+      const owner = tintOwner.get(b.name);
+      if (owner) {
+        partVis.push({ [b.name]: 'false' });
+        if (!tintVis.has(owner)) tintVis.set(owner, []);
+        tintVis.get(owner).push({ [b.name]: e ? `${viewer} && ${e}` : viewer });
+        continue;
+      }
       if (e) partVis.push({ [b.name]: `${viewer} && ${e}` });
     }
   }
@@ -1281,6 +1404,33 @@ async function generateUi(uiId, ui, geo, ctx) {
     rcMain.geometry = `Array.lang[${P('lang')}]`;
   }
   const rcs = { [`controller.render.bb_ui.${ID}`]: rcMain };
+  const slotRcs = [];
+  let usesUvAnim = false;
+  for (const [bone, t] of tinted) {
+    const vis = tintVis.get(bone);
+    if (!vis) continue;
+    const name = `controller.render.bb_ui.${ID}.slot_${t.j}_${t.i}_${bone}`;
+    const rc = { ...rcMain, part_visibility: [{ '*': 'false' }, ...vis] };
+    if (t.strength !== null) {
+      const c = P(`c${t.j}_${t.i}`);
+      // overlay_color blends the texture toward the color by `a`: paint the slot art white/grey and it takes the color
+      rc.overlay_color = {
+        r: `math.mod(math.floor(${c} / 65536), 256) / 255`,
+        g: `math.mod(math.floor(${c} / 256), 256) / 255`,
+        b: `math.mod(${c}, 256) / 255`,
+        a: String(t.strength),
+      };
+    }
+    if (t.variant) {
+      // variant n = the bone's UV moved n * step (texture px): a strip of colors/icons in the texture
+      const v = t.variant;
+      rc.uv_anim = { offset: [`${v.idx} * ${round7(v.du)}`, `${v.idx} * ${round7(v.dv)}`], scale: [1.0, 1.0] };
+      rc.materials = [{ '*': 'Material.uvanim' }];
+      usesUvAnim = true;
+    }
+    rcs[name] = rc;
+    slotRcs.push(name);
+  }
   if (hasDigits) {
     const dv = [{ '*': 'false' }];
     for (const n of numberList) {
@@ -1429,9 +1579,10 @@ async function generateUi(uiId, ui, geo, ctx) {
     materials: { default: xray ? 'bb_ui.xray' : 'bb_ui.flat' },
     textures: { default: `textures/bb_ui/${ID}` },
     geometry: { default: `geometry.bb_ui.${ID}` },
-    render_controllers: [`controller.render.bb_ui.${ID}`],
+    render_controllers: [`controller.render.bb_ui.${ID}`, ...slotRcs],
   };
   for (const [k, ident] of langGeos.slice(1)) desc.geometry[k] = ident;
+  if (usesUvAnim) desc.materials.uvanim = xray ? 'bb_ui.xray_uv' : 'bb_ui.flat_uv';
   if (hasBackdropGeo) {
     // first in the list: drawn before the UI
     desc.materials.backdrop = 'bb_ui.backdrop';
@@ -1472,9 +1623,20 @@ async function generateUi(uiId, ui, geo, ctx) {
     bonePos,
     centerY,
     bbox,
+    lists: Object.fromEntries(listNames.map((name, j) => {
+      const l = ui.lists[name];
+      const pk = isObj(l.variants) ? variantPacking(l.variants.count, l.size) : null;
+      return [name, {
+        j, fn: l.fn, size: l.size, color: !!l.color,
+        variants: pk ? { count: l.variants.count, bits: pk.bits, per: pk.per } : null,
+      }];
+    })),
     cursor: cursorOn ? {
       sensitivity: (isObj(ui.display?.cursor) && ui.display.cursor.sensitivity) || 1,
-      bounds: [round(bbPx.mn[0]), round(bbPx.mn[1]), round(bbPx.mx[0]), round(bbPx.mx[1])],
+      inputs: (isObj(ui.display?.cursor) && ui.display.cursor.inputs) || ['mouse'],
+      // display.cursor.area lets the cursor leave the UI (e.g. over a canvas the camera looks at)
+      bounds: (isObj(ui.display?.cursor) && Array.isArray(ui.display.cursor.area)) ? ui.display.cursor.area.map(round)
+        : [round(bbPx.mn[0]), round(bbPx.mn[1]), round(bbPx.mx[0]), round(bbPx.mx[1])],
       rects: boneRect,
     } : null,
     closeTicks: plan?.closeTicks || 0,

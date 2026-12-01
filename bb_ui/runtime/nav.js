@@ -18,9 +18,16 @@ export function visibleButtons(session, screenId = session.screenId) {
     const bones = def.buttons?.[screenId] ?? [];
     const out = [];
     bones.forEach((bone, i) => {
-        if (evalCondition(player, def, buttonElement(session, screenId, bone)?.visible_if)) out.push(i);
+        const el = buttonElement(session, screenId, bone);
+        if (evalCondition(player, def, el?.visible_if) && slotVisible(session, el)) out.push(i);
     });
     return out;
+}
+
+/** False when the element is a slot of a list and that slot is empty (see refreshSession). */
+export function slotVisible(session, el) {
+    if (!el?.slot) return true;
+    return !!session.lists?.[el.slot.list]?.[el.slot.index];
 }
 
 /** Returns the new focus index, or the current one if nothing is reachable. */

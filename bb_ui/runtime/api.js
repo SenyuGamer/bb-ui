@@ -1,17 +1,40 @@
 // Public BB UI API (CONTRACT section 4).
 import { registerUiFunction } from "./actions.js";
-import { registerUiQuery } from "./queries.js";
+import { registerUiQuery, registerUiList } from "./queries.js";
 import { UI_REGISTRY } from "./generated/ui_registry.js";
 import {
     openSession, closeSession, getSession, gotoScreen as gotoScreenInternal, refreshSession,
-    getLastUiId, calibrationEnabled,
+    getLastUiId, calibrationEnabled, cursorInfo, addClickHandler,
 } from "./session.js";
 
-export { registerUiFunction, registerUiQuery };
+export { registerUiFunction, registerUiQuery, registerUiList };
 
-/** Opens a UI for a player. `source` ({ block?, entity? }) anchors "trigger" UIs. Returns true if opened. */
-export function openUi(player, id, { source } = {}) {
-    return !!openSession(player, id, { source });
+/**
+ * Opens a UI for a player. Returns true if opened.
+ * - `source` ({ block?, entity? }) anchors "trigger" UIs.
+ * - `location` (Vector3): where the UI stands (its model origin), e.g. beside a block.
+ * - `camera` ({ location?, facing? }): camera position and the point it looks at, e.g. a canvas. The UI always turns to
+ *   face the camera. Without `location` the UI goes `display.distance` in front of the camera, toward `facing`.
+ */
+export function openUi(player, id, { source, location, camera } = {}) {
+    return !!openSession(player, id, { source, location, camera });
+}
+
+/**
+ * Cursor of the player's open UI: { x, y (model px), u, v (0..1 in the UI bounds), hidden, bone (button under it or null),
+ * world (point on the UI plane), ray: { origin, direction } (from the camera through the cursor) }, or null.
+ */
+export function getUiCursor(player) {
+    const s = getSession(player);
+    return s ? cursorInfo(s) : null;
+}
+
+/**
+ * fn(player, { uiId, screen, cursor }) runs on every cursor click (mouse, or touch/gamepad when display.cursor.inputs has
+ * them), before the button under the cursor is pressed. Return true to consume the click (the button is not pressed).
+ */
+export function onUiClick(fn) {
+    addClickHandler(fn);
 }
 
 /**
