@@ -296,8 +296,10 @@ Es un aviso (`console.warn`): un hueso animado (clave de `bones`) que no está e
   jinete lo desmonta). Con el cursor, el pitch se recentra con `setRotation` en vez de teleport. Cualquier cierre restaura cámara y permisos igual.
   Probado en juego (1.26.60): montado, Agachar NO emite `playerButtonInput` (no cierra la UI: hace falta un botón de cerrar), y Saltar
   baja al jugador de la montura salvo que el add-on bloquee `InputPermissionCategory.Dismount`/`Jump`.
-- Tras revelar la UI todas las propiedades se reenvían a los 3, 10, 20 y 40 ticks: el cliente descarta los overrides que llegan antes de
-  tener la entidad (en juego, huecos de una lista se quedaban ocultos la primera vez).
+- Al revelar la UI y a los 3, 10, 20 y 40 ticks se fuerza la resincronización de todas las propiedades: Bedrock no envía una propiedad
+  cuyo valor no cambia, y un valor que el cliente perdió (enviado antes de tener la entidad) se quedaba obsoleto (en juego, huecos de
+  una lista ocultos al reabrir). Cada propiedad se pone a otro valor de su rango y de vuelta al real en el mismo tick (bool: `!v`;
+  entero: `v-1` o `v+1` si es 0; float: `v+0.001`), así la sincronización de fin de tick manda el valor real sin parpadeo.
 - Salir o `/reload` con la UI abierta: al abrir se guarda la dynamic property del jugador `bb_ui:open` (`{ hud, invis }`, lo que cambió
   bb-ui). Al volver a entrar (`playerSpawn` inicial) y al arrancar los scripts, `restorePlayer` restaura cámara, FOV, permisos
   Camera/LateralMovement, HUD (si se ocultó) e invisibilidad (si la puso bb-ui) a quien tenga la marca y no tenga sesión, y la borra.

@@ -164,6 +164,35 @@ function applyAllProps(session) {
     applyEarlyProps(session);
 }
 
+/** A different value in the property's range: ints and floats are always >= 0 or symmetric, and int ranges reach >= 1. */
+function nudged(v) {
+    if (typeof v === "boolean") return !v;
+    if (typeof v !== "number") return v;
+    if (Number.isInteger(v)) return v > 0 ? v - 1 : v + 1;
+    return v + 0.001;
+}
+
+/**
+ * Forces a resync of every entity property: Bedrock does not send a property whose value did not change, so a value the
+ * client missed (sent before it had the entity) stayed stale on later opens (seen in game: a list mask). Each property is
+ * set to another value and back in the same tick, so the end-of-tick sync sends the real value with no visible flicker.
+ */
+function resyncProps(session) {
+    session.props.clear();
+    applyAllProps(session);
+    const { entity, def } = session;
+    for (const [name, value] of session.props) {
+        if (name === "viewer") continue; // a per-player override, not an entity property
+        const id = `${def.namespace}:${name}`;
+        try {
+            entity.setProperty(id, nudged(value));
+            entity.setProperty(id, value);
+        } catch (e) {
+            console.warn(`[bb_ui] resync ${id} failed: ${e}`);
+        }
+    }
+}
+
 /**
  * Value of NS:yaw: yaw (degrees, Entity.getRotation().y convention: forward = (-sin, cos)) the entity would have if it
  * faced the camera horizontally. The body stays at yaw 0; the RP turns the root bone with this value.
@@ -393,8 +422,7 @@ function reveal(session, fading) {
     session.revealed = true;
     const { player, def } = session;
     session.reapplyAt = REAPPLY_TICKS.map((t) => tickCount + t);
-    session.props.clear();
-    applyAllProps(session);
+    resyncProps(session);
     applyCamera(session, session.camLoc, session.faceLoc, fading ? 0 : CAMERA_EASE_SECONDS);
     if (def.display?.hide_hud !== false) {
         try {
@@ -866,8 +894,7 @@ function tickSession(session) {
     }
     if (session.revealed && session.reapplyAt.length && tickCount >= session.reapplyAt[0]) {
         session.reapplyAt.shift();
-        session.props.clear(); // re-send everything once, in case the entity was not synced yet
-        applyAllProps(session);
+        resyncProps(session); // in case the entity was not synced yet when the values were first set
     }
     if (session.pressUntil && tickCount >= session.pressUntil) clearPress(session);
     if (session.closing) return; // close animation running: no navigation, no refresh
