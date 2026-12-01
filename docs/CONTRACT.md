@@ -32,6 +32,8 @@ valores) vive en **propiedades de entidad** de la entidad de cada sesión (una p
     "backdrop": { "color": "#000000" }, // opcional; def. activado, opaco (`opacity` se acepta pero se ignora: un telón translúcido se dibuja encima de la UI); false = sin telón de fondo (ver 3, "Telón")
     "fade": { "in": 0.15, "hold": 0.3, "out": 0.35, "color": "#000000" }, // opcional; def. con estos valores; false = sin fundido (segundos)
     "hide_hud": true,                 // def. true: oculta el HUD (menos el actionbar) mientras la UI está abierta
+    "depth_write": false,             // def. false; true (con xray) = material bb_ui.xray_dw: encima de todo (depthFunc Always) pero escribiendo
+                                      // profundidad, para que agua, nubes y cristal tintado que se dibujan después no tapen la UI; útil sin telón
     "hide_player": false,             // def. false: true = efecto invisibilidad (sin partículas) mientras la UI está abierta, para que el propio
                                       // cuerpo no tape la vista con una cámara propia; se quita al cerrar solo si lo puso bb-ui (no oculta el objeto en la mano)
     "calibrate": true,                // def. true: la primera vez que un jugador abre una UI calibra el tamaño (ver 4)

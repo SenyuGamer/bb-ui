@@ -205,7 +205,7 @@ function validate(uiId, ui, geoBones, usedGlobal) {
         err(uiId, 'display.cursor.area debe ser [x0, y0, x1, y1] en pixeles del modelo, con x0 < x1 e y0 < y1');
       }
     }
-    for (const k of ['hide_hud', 'calibrate', 'hide_player']) {
+    for (const k of ['hide_hud', 'calibrate', 'hide_player', 'depth_write']) {
       if (d[k] !== undefined && typeof d[k] !== 'boolean') err(uiId, `display.${k} debe ser booleano`);
     }
   }
@@ -1009,6 +1009,11 @@ function writeEntityMaterials() {
     '+states': ['DisableDepthTest', 'DisableDepthWrite'],
   };
   doc.materials['bb_ui.flat_uv:entity_alphatest'] = { '-defines': ['FANCY'], '+defines': ['USE_UV_ANIM'] };
+  // display.depth_write: drawn over everything like xray (depthFunc Always instead of no depth test) but WRITING depth, so
+  // translucent things drawn later (water, clouds, stained glass) behind the UI fail the depth test instead of covering it.
+  // Needed without a backdrop (the backdrop is what writes depth otherwise).
+  doc.materials['bb_ui.xray_dw:entity_alphatest'] = { '-defines': ['FANCY'], depthFunc: 'Always' };
+  doc.materials['bb_ui.xray_dw_uv:entity_alphatest'] = { '-defines': ['FANCY'], '+defines': ['USE_UV_ANIM'], depthFunc: 'Always' };
   // With a backdrop (alphablend, drawn in the blend pass) the UI must be drawn in the same pass, after it:
   // the same states over entity_alphablend (the UI textures only use alpha 0/255, so it looks the same).
   doc.materials['bb_ui.xray_blend:entity_alphablend'] = {
@@ -1573,16 +1578,17 @@ async function generateUi(uiId, ui, geo, ctx) {
   }
 
   // ---- client entity
+  const depthWrite = xray && ui.display?.depth_write === true;
   const desc = {
     identifier: entityId,
     // UI stays alphatest: alphablend parts get re-sorted by distance every frame and buttons vanish behind the pages (seen in game)
-    materials: { default: xray ? 'bb_ui.xray' : 'bb_ui.flat' },
+    materials: { default: xray ? (depthWrite ? 'bb_ui.xray_dw' : 'bb_ui.xray') : 'bb_ui.flat' },
     textures: { default: `textures/bb_ui/${ID}` },
     geometry: { default: `geometry.bb_ui.${ID}` },
     render_controllers: [`controller.render.bb_ui.${ID}`, ...slotRcs],
   };
   for (const [k, ident] of langGeos.slice(1)) desc.geometry[k] = ident;
-  if (usesUvAnim) desc.materials.uvanim = xray ? 'bb_ui.xray_uv' : 'bb_ui.flat_uv';
+  if (usesUvAnim) desc.materials.uvanim = xray ? (depthWrite ? 'bb_ui.xray_dw_uv' : 'bb_ui.xray_uv') : 'bb_ui.flat_uv';
   if (hasBackdropGeo) {
     // first in the list: drawn before the UI
     desc.materials.backdrop = 'bb_ui.backdrop';
@@ -1597,7 +1603,7 @@ async function generateUi(uiId, ui, geo, ctx) {
     desc.render_controllers.push(`controller.render.bb_ui.${ID}.digits`);
   }
   if (cursorOn) {
-    desc.materials.cursor = 'bb_ui.xray';
+    desc.materials.cursor = depthWrite ? 'bb_ui.xray_dw' : 'bb_ui.xray';
     desc.textures.cursor = `textures/bb_ui/${ID}_cursor`;
     desc.geometry.cursor = `geometry.bb_ui.${ID}.cursor`;
     desc.render_controllers.push(`controller.render.bb_ui.${ID}.cursor`);
