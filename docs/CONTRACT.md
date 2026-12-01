@@ -2,8 +2,8 @@
 
 Sistema de UIs 3D: la UI es una **entidad de display** con geometría hecha en Blockbench, vista con cámara
 `minecraft:free` fija. Cada hueso es un elemento (botón, imagen, modelo, número). El estado (pantalla, foco,
-valores) vive en **propiedades de entidad**, puestas por jugador con `Player.setPropertyOverrideForEntity`, y el
-RP las lee con `q.property(...)`.
+valores) vive en **propiedades de entidad** de la entidad de cada sesión (una por jugador): `viewer` con
+`Player.setPropertyOverrideForEntity` (solo el dueño ve la UI) y el resto con `Entity.setProperty`; el RP las lee con `q.property(...)`.
 
 ## 1. Fuente por UI: `<data>/bb_ui/<id>/`
 (`<data>` = `dataPath` de Regolith, p. ej. `packs/data`; la subcarpeta se puede cambiar con el setting `dataPath` del filtro.)
@@ -245,8 +245,10 @@ Es un aviso (`console.warn`): un hueso animado (clave de `bones`) que no está e
 
 ## 4. Runtime (`BP/scripts/<scriptsPath>/`, copiado por el filtro; con `autoImport` se antepone `import "./<scriptsPath>/index.js"` al `entry` del módulo script del manifest BP)
 - Lee `UI_REGISTRY`. Una sesión por jugador (`Map<playerId, Session>`), una entidad por sesión.
-- Abrir: spawnea la entidad (anchor) con `initialRotation: 0` y la teletransporta solo con posición y `rotation {x:0,y:0}` (nunca `facingLocation`: el cliente interpolaría el yaw del cuerpo durante segundos). Justo después, antes del fundido, pone `yaw`, `bd`, `screen`, `focus`, `calib`, `n*`, `v*` con `setPropertyOverrideForEntity` (los overrides llegan tarde al cliente); solo `viewer` (que hace visible la UI) espera al revelado, donde además se reenvían `yaw` y `bd`. Pone `viewer`/`screen`/`focus`/`n*`/`v*` con `setPropertyOverrideForEntity` para el
-  dueño (y valores reales por defecto = vacío), `camera.setCamera("minecraft:free", {location, facingLocation, easeOptions})`,
+- Abrir: spawnea la entidad (anchor) con `initialRotation: 0` y la teletransporta solo con posición y `rotation {x:0,y:0}` (nunca `facingLocation`: el cliente interpolaría el yaw del cuerpo durante segundos). Justo después, antes del fundido, pone `yaw`, `bd`, `screen`, `focus`, `calib`, `n*`, `v*`, `m*`, `w*`, `c*`... con `Entity.setProperty` (la entidad es solo de esa
+  sesión); solo `viewer` (que hace visible la UI) va con `setPropertyOverrideForEntity` para el dueño (valor real false: los demás jugadores
+  no la ven) y espera al revelado, donde además se reenvía todo. Antes todo iba con overrides y en juego una máscara de lista se quedó
+  obsoleta en el cliente más de 10 s; las propiedades reales se sincronizan de forma normal. `camera.setCamera("minecraft:free", {location, facingLocation, easeOptions})`,
   `camera.setFov`, desactiva `InputPermissionCategory.Camera` y `LateralMovement`. Guarda el tag `bb_ui:<playerId>` en la entidad.
 - Loop `runInterval` 1 tick: movimiento (`inputInfo.getMovementVector()`, umbral 0.5, retardo 4 ticks, solo al cambiar),
   refresca queries cada 10 ticks (números, condiciones, actionbar) y comprueba que la entidad sigue válida.

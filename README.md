@@ -9,7 +9,8 @@
 3. The `bb_ui` Regolith filter generates the BP entity, the RP client entity, geometry, render controller, animations,
    optional items/blocks, and a `ui_registry.js`, then copies the Script API runtime into your BP scripts.
 4. In game the player gets a fixed `minecraft:free` camera on the entity; screen, focus and values are entity
-   properties set per player (`setPropertyOverrideForEntity`) and read by the RP with `q.property(...)`.
+   properties of that player's own display entity (only `viewer` is a per-player override, so nobody else sees it), read by
+   the RP with `q.property(...)`.
 5. Move to navigate, Jump to accept, Sneak to go back/close. Actions: goto/back/close/command/script/set/add/sequence.
 
 ## Install the filter

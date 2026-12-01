@@ -99,10 +99,14 @@ function play(session, key) {
 }
 
 // ---------- properties ----------
+// Every session has its own display entity, so only `viewer` (who sees it) needs a per-player override; the rest are
+// real entity properties, synced the normal way. Overrides of list masks were seen in game staying stale on the client
+// (a slot hidden for 10+ s although the server had sent the right mask).
 function setProp(session, name, value) {
     if (session.props.get(name) === value) return;
     const { player, entity, def } = session;
-    player.setPropertyOverrideForEntity(entity, `${def.namespace}:${name}`, value);
+    if (name === "viewer") player.setPropertyOverrideForEntity(entity, `${def.namespace}:${name}`, value);
+    else entity.setProperty(`${def.namespace}:${name}`, value);
     session.props.set(name, value);
 }
 
