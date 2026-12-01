@@ -294,6 +294,12 @@ Es un aviso (`console.warn`): un hueso animado (clave de `bones`) que no está e
   jinete lo desmonta). Con el cursor, el pitch se recentra con `setRotation` en vez de teleport. Cualquier cierre restaura cámara y permisos igual.
   Probado en juego (1.26.60): montado, Agachar NO emite `playerButtonInput` (no cierra la UI: hace falta un botón de cerrar), y Saltar
   baja al jugador de la montura salvo que el add-on bloquee `InputPermissionCategory.Dismount`/`Jump`.
+- Tras revelar la UI todas las propiedades se reenvían a los 3, 10, 20 y 40 ticks: el cliente descarta los overrides que llegan antes de
+  tener la entidad (en juego, huecos de una lista se quedaban ocultos la primera vez).
+- Salir o `/reload` con la UI abierta: al abrir se guarda la dynamic property del jugador `bb_ui:open` (`{ hud, invis }`, lo que cambió
+  bb-ui). Al volver a entrar (`playerSpawn` inicial) y al arrancar los scripts, `restorePlayer` restaura cámara, FOV, permisos
+  Camera/LateralMovement, HUD (si se ocultó) e invisibilidad (si la puso bb-ui) a quien tenga la marca y no tenga sesión, y la borra.
+  Cerrar normalmente también la borra.
 - Cerrar: `camera.clear()`, `setFov` por defecto (`camera.clear` + `setDefaultCamera` si hace falta), restaura permisos,
   elimina la entidad, limpia actionbar.
 - API pública (`BP/scripts/<scriptsPath>/api.js`, reexportada por `index.js`):

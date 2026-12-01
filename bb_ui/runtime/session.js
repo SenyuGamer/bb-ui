@@ -10,6 +10,12 @@ export const MOVE_X_POSITIVE_IS_LEFT = true;
 export const MOVE_THRESHOLD = 0.5;
 export const MOVE_DELAY_TICKS = 4;
 export const REFRESH_TICKS = 10;
+// After the reveal every property is sent again at these ticks: the client drops overrides that arrive before it has
+// the entity (seen in game: some slots of a list stayed hidden on the first open).
+const REAPPLY_TICKS = [3, 10, 20, 40];
+// Player dynamic property set while a UI is open: { hud, invis } (what bb-ui changed). If the player leaves or scripts
+// reload with a UI open, restorePlayer() undoes it on the next spawn / script start.
+export const OPEN_KEY = "bb_ui:open";
 const INPUT_GRACE_TICKS = 5; // ignore Jump/Sneak right after opening (the opening click/jump)
 const CAMERA_EASE_SECONDS = 0.3;
 const CAMERA_FORWARD = 0.6; // blocks in front of the eyes, out of the player's head
@@ -382,7 +388,7 @@ function reveal(session, fading) {
     if (!session.active || session.revealed) return;
     session.revealed = true;
     const { player, def } = session;
-    session.reapplyAt = tickCount + 3;
+    session.reapplyAt = REAPPLY_TICKS.map((t) => tickCount + t);
     session.props.clear();
     applyAllProps(session);
     applyCamera(session, session.camLoc, session.faceLoc, fading ? 0 : CAMERA_EASE_SECONDS);
@@ -404,6 +410,7 @@ function reveal(session, fading) {
             console.warn(`[bb_ui] hide player failed: ${e}`);
         }
     }
+    writeOpenFlag(session);
     updateActionbar(session);
     play(session, "open");
 }
@@ -451,7 +458,7 @@ export function openSession(player, id, opts = {}) {
         openedTick: tickCount,
         lastDir: null,
         lastMoveTick: -1000,
-        reapplyAt: 0,
+        reapplyAt: [],
         previousScreens: [],
         source: opts.source,
         anchor: { loc: { ...player.location }, dim: player.dimension.id },
@@ -460,6 +467,7 @@ export function openSession(player, id, opts = {}) {
     lastUi.set(player.id, id);
     try {
         entity.addTag(`bb_ui:${player.id}`);
+        writeOpenFlag(session);
         entity.teleport(entityLoc, { rotation: FIXED_ROTATION });
         applyLists(session); // slot visibility decides the default focus
         session.focus = defaultFocus(session);
@@ -531,6 +539,9 @@ export function closeSession(session, reason = "close", { entityDeferred = false
         }
         if (session.addedInvisibility) {
             try { player.removeEffect("invisibility"); } catch {}
+        }
+        if (!sessions.has(player.id)) {
+            try { player.setDynamicProperty(OPEN_KEY, undefined); } catch {}
         }
         try { player.removePropertyOverrideForEntity(entity, `${def.namespace}:viewer`); } catch {}
     };
@@ -849,8 +860,8 @@ function tickSession(session) {
     if (a && !isRiding(player) && (player.dimension.id !== a.dim || Math.hypot(pl.x - a.loc.x, pl.y - a.loc.y, pl.z - a.loc.z) > 0.05)) {
         player.teleport(a.loc, { dimension: world.getDimension(a.dim), keepVelocity: false, rotation: player.getRotation() });
     }
-    if (session.revealed && tickCount >= session.reapplyAt && session.reapplyAt > 0) {
-        session.reapplyAt = 0;
+    if (session.revealed && session.reapplyAt.length && tickCount >= session.reapplyAt[0]) {
+        session.reapplyAt.shift();
         session.props.clear(); // re-send everything once, in case the entity was not synced yet
         applyAllProps(session);
     }
@@ -895,6 +906,41 @@ export function tickSessions() {
             try { closeSession(session, "error"); } catch {}
         }
     }
+}
+
+// ---------- restore after leave / reload ----------
+function writeOpenFlag(session) {
+    try {
+        session.player.setDynamicProperty(OPEN_KEY, JSON.stringify({ hud: !!session.hudHidden, invis: !!session.addedInvisibility }));
+    } catch {}
+}
+
+/**
+ * Undoes what an open UI changed on a player whose session was lost (left the world, scripts reloaded): camera, FOV,
+ * input permissions, HUD and the invisibility bb-ui added. Does nothing without the OPEN_KEY flag or with a live session.
+ */
+export function restorePlayer(player) {
+    if (sessions.has(player.id)) return;
+    let flag;
+    try {
+        const raw = player.getDynamicProperty(OPEN_KEY);
+        if (typeof raw !== "string") return;
+        flag = JSON.parse(raw);
+    } catch {
+        flag = {};
+    }
+    try { player.camera.clear(); } catch {}
+    try { player.camera.setFov(); } catch {}
+    try { player.inputPermissions.setPermissionCategory(InputPermissionCategory.Camera, true); } catch {}
+    try { player.inputPermissions.setPermissionCategory(InputPermissionCategory.LateralMovement, true); } catch {}
+    if (flag?.hud) {
+        try { player.onScreenDisplay.resetHudElementsVisibility(); } catch {}
+    }
+    if (flag?.invis) {
+        try { player.removeEffect("invisibility"); } catch {}
+    }
+    try { player.onScreenDisplay.setActionBar(""); } catch {}
+    try { player.setDynamicProperty(OPEN_KEY, undefined); } catch {}
 }
 
 // ---------- cleanup ----------

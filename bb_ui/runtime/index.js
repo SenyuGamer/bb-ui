@@ -2,7 +2,7 @@
 import { world, system, InputButton, ButtonState } from "@minecraft/server";
 import {
     sessions, tickSessions, getSession, acceptFocus, exitPressed, closeSession, mouseClick,
-    removeOrphans, removeEntitiesOf, dropSessionOnLeave,
+    removeOrphans, removeEntitiesOf, dropSessionOnLeave, restorePlayer,
 } from "./session.js";
 import { UI_REGISTRY } from "./generated/ui_registry.js";
 import { initOpen } from "./open.js";
@@ -105,7 +105,14 @@ world.afterEvents.playerSpawn.subscribe((ev) => {
     const s = sessions.get(ev.player.id);
     if (s) closeSession(s, "spawn");
     removeEntitiesOf(ev.player.id);
+    restorePlayer(ev.player); // left (or the game closed) with a UI open
 });
 
 world.afterEvents.worldLoad.subscribe(() => removeOrphans());
-system.run(() => removeOrphans()); // also covers script reloads
+system.run(() => {
+    removeOrphans(); // also covers script reloads
+    // /reload with a UI open: the sessions are gone, undo what they changed on the players
+    for (const p of world.getAllPlayers()) {
+        try { restorePlayer(p); } catch (e) { console.warn(`[bb_ui] restore failed: ${e}`); }
+    }
+});
